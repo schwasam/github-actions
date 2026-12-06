@@ -115,17 +115,18 @@ runs:
         } > "${app_dir}/${exec_name}.desktop"
 
         printf '#!/bin/sh\nexec "$(dirname "$(readlink -f "$0")")/usr/bin/%s" "$@"\n' "$exec_name" > "${app_dir}/AppRun"
-        chmod +x "${app_dir}/AppRun"
+        chmod -R a+rX "$app_dir"
+        chmod 0755 "${app_dir}/AppRun" "${app_dir}/usr/bin/${exec_name}"
 
         tool_bin="/tmp/appimagetool-${appimage_arch}"
         if [[ ! -x "$tool_bin" ]]; then
           curl -fsSL --retry 3 \
             "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${appimage_arch}.AppImage" \
             -o "$tool_bin"
-          chmod +x "$tool_bin"
+          chmod 0755 "$tool_bin"
         fi
 
         mkdir -p "$(dirname "$INPUT_OUTPUT")"
         APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$appimage_arch" "$tool_bin" "$app_dir" "$INPUT_OUTPUT"
-        chmod +x "$INPUT_OUTPUT"
+        chmod 0755 "$INPUT_OUTPUT"
         test -s "$INPUT_OUTPUT"

@@ -60,7 +60,7 @@ jobs:
           app-name: SmokeTest
           comment: Composite action smoke test
           icon: /tmp/smoke/icon.png
-          categories: Development;Utility;
+          categories: Utility;
           output: /tmp/smoke/out/SmokeTest-linux-amd64.AppImage
 
       - name: Run generated AppImage
