@@ -26,6 +26,22 @@ inputs:
     description: "Whether the application runs in a terminal ('true' or 'false')."
     required: false
     default: "false"
+  appstream-id:
+    description: "Optional reverse-DNS AppStream component ID (for example, 'io.github.user.MyApp'). When set, AppStream metainfo is generated and the .desktop file is named after this ID."
+    required: false
+    default: ""
+  appstream-license:
+    description: "SPDX license of the application (for example, 'MIT'). Required when appstream-id is set."
+    required: false
+    default: ""
+  appstream-summary:
+    description: "One-line AppStream summary. Defaults to 'comment'; one of them is required when appstream-id is set."
+    required: false
+    default: ""
+  appstream-homepage:
+    description: "Homepage URL for the AppStream metadata (appstreamcli rejects metainfo without one). Defaults to the repository's GitHub URL."
+    required: false
+    default: "${{ github.server_url }}/${{ github.repository }}"
 
 outputs:
   appimage-path:
@@ -45,6 +61,10 @@ runs:
         INPUT_COMMENT: ${{ inputs.comment }}
         INPUT_CATEGORIES: ${{ inputs.categories }}
         INPUT_TERMINAL: ${{ inputs.terminal }}
+        INPUT_APPSTREAM_ID: ${{ inputs.appstream-id }}
+        INPUT_APPSTREAM_LICENSE: ${{ inputs.appstream-license }}
+        INPUT_APPSTREAM_SUMMARY: ${{ inputs.appstream-summary }}
+        INPUT_APPSTREAM_HOMEPAGE: ${{ inputs.appstream-homepage }}
       run: |
         set -euo pipefail
 
@@ -92,6 +112,29 @@ runs:
           categories="${categories};"
         fi
 
+        # Optional AppStream metadata: the .desktop file and metainfo share the component ID
+        desktop_id="$exec_name"
+        if [[ -n "$INPUT_APPSTREAM_ID" ]]; then
+          if [[ ! "$INPUT_APPSTREAM_ID" =~ ^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)+$ ]]; then
+            echo "::error::appstream-id '$INPUT_APPSTREAM_ID' must be a reverse-DNS ID such as 'io.github.user.MyApp'."
+            exit 1
+          fi
+          if [[ -z "$INPUT_APPSTREAM_LICENSE" ]]; then
+            echo "::error::appstream-license is required when appstream-id is set."
+            exit 1
+          fi
+          appstream_summary="${INPUT_APPSTREAM_SUMMARY:-$INPUT_COMMENT}"
+          if [[ -z "$appstream_summary" ]]; then
+            echo "::error::appstream-summary (or comment) is required when appstream-id is set."
+            exit 1
+          fi
+          desktop_id="$INPUT_APPSTREAM_ID"
+        fi
+        xml_escape() {
+          # sed, not ${s//&/...}: bash 5.2's patsub_replacement treats '&' in the replacement as the match
+          printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+        }
+
         work_dir="$(mktemp -d /tmp/appimage-build-XXXXXX)"
         trap 'rm -rf "$work_dir"' EXIT
 
@@ -112,7 +155,30 @@ runs:
           printf 'Icon=%s\n' "$exec_name"
           printf 'Categories=%s\n' "$categories"
           printf 'Terminal=%s\n' "$INPUT_TERMINAL"
-        } > "${app_dir}/${exec_name}.desktop"
+        } > "${app_dir}/${desktop_id}.desktop"
+
+        if [[ -n "$INPUT_APPSTREAM_ID" ]]; then
+          # appstreamcli validates the AppDir tree and expects the launchable in usr/share/applications;
+          # appimagetool reads the root .desktop file, so keep a symlink there
+          mkdir -p "${app_dir}/usr/share/applications" "${app_dir}/usr/share/metainfo"
+          mv "${app_dir}/${desktop_id}.desktop" "${app_dir}/usr/share/applications/${desktop_id}.desktop"
+          ln -s "usr/share/applications/${desktop_id}.desktop" "${app_dir}/${desktop_id}.desktop"
+          {
+            printf '<?xml version="1.0" encoding="UTF-8"?>\n'
+            printf '<component type="desktop-application">\n'
+            printf '  <id>%s</id>\n' "$(xml_escape "$INPUT_APPSTREAM_ID")"
+            printf '  <metadata_license>CC0-1.0</metadata_license>\n'
+            printf '  <project_license>%s</project_license>\n' "$(xml_escape "$INPUT_APPSTREAM_LICENSE")"
+            printf '  <name>%s</name>\n' "$(xml_escape "$INPUT_APP_NAME")"
+            printf '  <summary>%s</summary>\n' "$(xml_escape "$appstream_summary")"
+            printf '  <description>\n    <p>%s</p>\n  </description>\n' "$(xml_escape "$appstream_summary")"
+            printf '  <launchable type="desktop-id">%s.desktop</launchable>\n' "$(xml_escape "$INPUT_APPSTREAM_ID")"
+            if [[ -n "$INPUT_APPSTREAM_HOMEPAGE" ]]; then
+              printf '  <url type="homepage">%s</url>\n' "$(xml_escape "$INPUT_APPSTREAM_HOMEPAGE")"
+            fi
+            printf '</component>\n'
+          } > "${app_dir}/usr/share/metainfo/${INPUT_APPSTREAM_ID}.appdata.xml"
+        fi
 
         printf '#!/bin/sh\nexec "$(dirname "$(readlink -f "$0")")/usr/bin/%s" "$@"\n' "$exec_name" > "${app_dir}/AppRun"
         chmod -R a+rX "$app_dir"

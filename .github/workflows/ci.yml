@@ -61,6 +61,8 @@ jobs:
           comment: Composite action smoke test
           icon: /tmp/smoke/icon.png
           categories: Utility;
+          appstream-id: io.github.schwasam.SmokeTest
+          appstream-license: MIT
           output: /tmp/smoke/out/SmokeTest-linux-amd64.AppImage
 
       - name: Run generated AppImage
@@ -68,3 +70,10 @@ jobs:
           out="$(APPIMAGE_EXTRACT_AND_RUN=1 /tmp/smoke/out/SmokeTest-linux-amd64.AppImage)"
           echo "AppImage output: $out"
           [[ "$out" == "appimage-smoke-ok" ]]
+
+      - name: Verify AppStream metadata in AppImage
+        run: |
+          cd /tmp/smoke/out
+          ./SmokeTest-linux-amd64.AppImage --appimage-extract >/dev/null
+          test -f squashfs-root/io.github.schwasam.SmokeTest.desktop
+          grep -q '<id>io.github.schwasam.SmokeTest</id>' squashfs-root/usr/share/metainfo/io.github.schwasam.SmokeTest.appdata.xml
