@@ -1,0 +1,67 @@
+name: "Setup Odin"
+description: "Download, cache, and configure the Odin compiler toolchain on Linux."
+
+inputs:
+  version:
+    description: "Odin release tag (for example, 'dev-2026-09')."
+    required: true
+  cache:
+    description: "Cache the extracted Odin installation via actions/cache."
+    required: false
+    default: "true"
+
+outputs:
+  odin-root:
+    description: "Path to the installed Odin directory."
+    value: ${{ steps.env.outputs.odin-root }}
+  cache-hit:
+    description: "Whether the Odin installation was restored from cache."
+    value: ${{ steps.odin-cache.outputs.cache-hit }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Restore cached Odin toolchain
+      if: inputs.cache == 'true'
+      id: odin-cache
+      uses: actions/cache@v4
+      with:
+        path: ~/odin
+        key: odin-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}
+
+    - name: Download and extract Odin
+      if: inputs.cache != 'true' || steps.odin-cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        ODIN_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+
+        case "$(uname -m)" in
+          x86_64|amd64) odin_arch="amd64" ;;
+          aarch64|arm64) odin_arch="arm64" ;;
+          *)
+            echo "::error::Unsupported Linux architecture '$(uname -m)' for setup-odin."
+            exit 1
+            ;;
+        esac
+
+        url="https://github.com/odin-lang/Odin/releases/download/${ODIN_VERSION}/odin-linux-${odin_arch}-${ODIN_VERSION}.tar.gz"
+        tmp_tar="$(mktemp /tmp/odin-XXXXXX.tar.gz)"
+        trap 'rm -f "$tmp_tar"' EXIT
+
+        echo "Downloading Odin ${ODIN_VERSION} (${odin_arch}) from ${url}..."
+        curl -fsSL --retry 3 "$url" -o "$tmp_tar"
+        rm -rf "$HOME/odin"
+        mkdir -p "$HOME/odin"
+        tar xzf "$tmp_tar" -C "$HOME/odin" --strip-components=1
+
+    - name: Configure Odin environment
+      id: env
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "$HOME/odin" >> "$GITHUB_PATH"
+        echo "ODIN_ROOT=$HOME/odin" >> "$GITHUB_ENV"
+        echo "odin-root=$HOME/odin" >> "$GITHUB_OUTPUT"
+        "$HOME/odin/odin" version

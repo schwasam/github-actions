@@ -1,0 +1,184 @@
+name: "Publish GitHub Release"
+description: "Idempotent GitHub Release publisher supporting versioned tags, UI-published releases, and rolling branch alphas with pruning."
+
+inputs:
+  files:
+    description: "Newline-separated file paths or globs to upload as release assets."
+    required: true
+  token:
+    description: "GitHub token with contents: write permission."
+    required: false
+    default: ${{ github.token }}
+  tag:
+    description: "Optional explicit release tag override (defaults to tag ref name when triggered on a tag/release)."
+    required: false
+    default: ""
+  rolling-alpha:
+    description: "When 'true' and triggered on a branch ref, publish alpha-<short_sha> + rolling alpha-latest and prune old alphas."
+    required: false
+    default: "false"
+  keep-alphas:
+    description: "Maximum number of historical alpha-<sha> releases to keep when rolling-alpha is enabled."
+    required: false
+    default: "100"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Ensure gh and jq are installed
+      shell: bash
+      run: |
+        set -euo pipefail
+        missing=()
+        for cmd in gh jq; do
+          command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
+        done
+        if (( ${#missing[@]} > 0 )); then
+          sudo_cmd=()
+          if [[ "$(id -u)" -ne 0 ]]; then
+            sudo_cmd=(sudo)
+          fi
+          "${sudo_cmd[@]}" env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update
+          "${sudo_cmd[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
+        fi
+
+    - name: Publish release assets
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        INPUT_FILES: ${{ inputs.files }}
+        INPUT_TAG: ${{ inputs.tag }}
+        INPUT_ROLLING_ALPHA: ${{ inputs.rolling-alpha }}
+        INPUT_KEEP_ALPHAS: ${{ inputs.keep-alphas }}
+        EVENT_NAME: ${{ github.event_name }}
+        EVENT_RELEASE_TAG: ${{ github.event.release.tag_name }}
+        REF_TYPE: ${{ github.ref_type }}
+        REF_NAME: ${{ github.ref_name }}
+      run: |
+        set -euo pipefail
+
+        # Resolve asset patterns/paths and fail if any pattern matches nothing
+        resolved_files=()
+        shopt -s nullglob
+        while IFS= read -r pattern || [[ -n "$pattern" ]]; do
+          pattern="${pattern#"${pattern%%[![:space:]]*}"}"
+          pattern="${pattern%"${pattern##*[![:space:]]}"}"
+          [[ -z "$pattern" ]] && continue
+          IFS=$'\n' matches=( $pattern )
+          if (( ${#matches[@]} == 0 )); then
+            if [[ -f "$pattern" ]]; then
+              matches=("$pattern")
+            else
+              echo "::error::No release asset files matched pattern '$pattern'."
+              exit 1
+            fi
+          fi
+          for f in "${matches[@]}"; do
+            if [[ ! -f "$f" ]]; then
+              echo "::error::Matched release asset '$f' is not a regular file."
+              exit 1
+            fi
+            resolved_files+=("$f")
+          done
+        done <<< "$INPUT_FILES"
+        shopt -u nullglob
+
+        if (( ${#resolved_files[@]} == 0 )); then
+          echo "::error::No release asset files specified in 'files'."
+          exit 1
+        fi
+
+        echo "Resolved ${#resolved_files[@]} release asset(s): ${resolved_files[*]}"
+
+        explicit_tag="$INPUT_TAG"
+        if [[ -n "$explicit_tag" || "$REF_TYPE" == "tag" || "$EVENT_NAME" == "release" ]]; then
+          tag="${explicit_tag:-${EVENT_RELEASE_TAG:-$REF_NAME}}"
+          if [[ -z "$tag" ]]; then
+            echo "::error::Unable to determine release tag name."
+            exit 1
+          fi
+
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Updating existing release '$tag'..."
+            gh release upload "$tag" "${resolved_files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            echo "Creating release '$tag'..."
+            gh release create "$tag" "${resolved_files[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --generate-notes \
+              --title "$tag"
+          fi
+          exit 0
+        fi
+
+        if [[ "$INPUT_ROLLING_ALPHA" == "true" && "$REF_TYPE" == "branch" ]]; then
+          if ! [[ "$INPUT_KEEP_ALPHAS" =~ ^[0-9]+$ ]]; then
+            echo "::error::'keep-alphas' must be a non-negative integer (got '$INPUT_KEEP_ALPHAS')."
+            exit 1
+          fi
+
+          short_sha="${GITHUB_SHA::7}"
+          alpha_tag="alpha-${short_sha}"
+
+          # 1. Permanent per-commit alpha release
+          if gh release view "$alpha_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Updating existing alpha release '$alpha_tag'..."
+            gh release upload "$alpha_tag" "${resolved_files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            echo "Creating alpha release '$alpha_tag'..."
+            gh release create "$alpha_tag" "${resolved_files[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Alpha (${short_sha})" \
+              --notes "" \
+              --prerelease \
+              --latest=false
+          fi
+
+          # 2. Rolling alpha-latest release (move tag ref to current commit + update release)
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/alpha-latest" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/alpha-latest" \
+              -f sha="$GITHUB_SHA" \
+              -F force=true >/dev/null
+          fi
+
+          if gh release view "alpha-latest" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Updating rolling 'alpha-latest' release (${short_sha})..."
+            gh release edit "alpha-latest" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Alpha Latest (${short_sha})" \
+              --prerelease \
+              --latest=false
+            gh release upload "alpha-latest" "${resolved_files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            echo "Creating rolling 'alpha-latest' release (${short_sha})..."
+            gh release create "alpha-latest" "${resolved_files[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Alpha Latest (${short_sha})" \
+              --notes "" \
+              --prerelease \
+              --latest=false
+          fi
+
+          # 3. Prune old alpha-<sha> releases beyond keep-alphas
+          echo "Pruning historical alpha releases (keeping newest ${INPUT_KEEP_ALPHAS})..."
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 500 --json tagName,createdAt \
+            | jq -r --argjson keep "$INPUT_KEEP_ALPHAS" '
+                [.[] | select((.tagName | startswith("alpha-")) and .tagName != "alpha-latest")]
+                | sort_by(.createdAt)
+                | if length > $keep then .[:(length - $keep)] else [] end
+                | .[].tagName
+              ' \
+            | while IFS= read -r old_tag; do
+                [[ -z "$old_tag" ]] && continue
+                echo "Deleting old alpha release '$old_tag'..."
+                gh release delete "$old_tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+              done
+          exit 0
+        fi
+
+        echo "::error::publish-release was invoked on non-tag ref '${GITHUB_REF}' with rolling-alpha='${INPUT_ROLLING_ALPHA}'."
+        exit 1

@@ -1,0 +1,112 @@
+name: "Install APT Packages"
+description: "Root-aware, non-interactive apt-get installer with command short-circuiting and Linux dev presets."
+
+inputs:
+  packages:
+    description: "Space- or newline-separated list of APT packages to install."
+    required: false
+    default: ""
+  preset:
+    description: "Optional package bundle preset: 'none', 'raylib-x11', or 'wgpu-vulkan'."
+    required: false
+    default: "none"
+  skip-if-commands-exist:
+    description: "Space- or newline-separated commands; if all exist on PATH (and preset is 'none'), skip apt-get entirely."
+    required: false
+    default: ""
+  no-install-recommends:
+    description: "Pass --no-install-recommends to apt-get install."
+    required: false
+    default: "true"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install APT packages
+      shell: bash
+      env:
+        INPUT_PACKAGES: ${{ inputs.packages }}
+        INPUT_PRESET: ${{ inputs.preset }}
+        INPUT_SKIP_CMDS: ${{ inputs.skip-if-commands-exist }}
+        INPUT_NO_RECOMMENDS: ${{ inputs.no-install-recommends }}
+      run: |
+        set -euo pipefail
+
+        preset="${INPUT_PRESET:-none}"
+        preset_pkgs=()
+        case "$preset" in
+          ""|none)
+            ;;
+          raylib-x11)
+            preset_pkgs=(
+              libgl1-mesa-dev
+              libx11-dev
+              libxrandr-dev
+              libxinerama-dev
+              libxcursor-dev
+              libxi-dev
+              libasound2-dev
+            )
+            ;;
+          wgpu-vulkan)
+            preset_pkgs=(
+              libwayland-dev
+              libxkbcommon-dev
+              libx11-dev
+              libvulkan1
+              mesa-vulkan-drivers
+            )
+            ;;
+          *)
+            echo "::error::Unknown preset '$preset'. Expected 'none', 'raylib-x11', or 'wgpu-vulkan'."
+            exit 1
+            ;;
+        esac
+
+        normalized_cmds="$(printf '%s' "$INPUT_SKIP_CMDS" | tr ',\n\r\t' '    ')"
+        read -r -a check_cmds <<< "$normalized_cmds"
+        if (( ${#check_cmds[@]} > 0 )) && (( ${#preset_pkgs[@]} == 0 )); then
+          missing_cmd=0
+          for cmd in "${check_cmds[@]}"; do
+            if ! command -v "$cmd" >/dev/null 2>&1; then
+              missing_cmd=1
+              break
+            fi
+          done
+          if (( missing_cmd == 0 )); then
+            echo "All required commands already present (${check_cmds[*]}); skipping apt-get."
+            exit 0
+          fi
+        fi
+
+        normalized_pkgs="$(printf '%s' "$INPUT_PACKAGES" | tr ',\n\r\t' '    ')"
+        read -r -a extra_pkgs <<< "$normalized_pkgs"
+        all_pkgs=("${preset_pkgs[@]}" "${extra_pkgs[@]}")
+
+        if (( ${#all_pkgs[@]} == 0 )); then
+          echo "::error::apt-install requires at least one package via 'packages' or 'preset'."
+          exit 1
+        fi
+
+        # Deduplicate while preserving order
+        declare -A seen=()
+        unique_pkgs=()
+        for pkg in "${all_pkgs[@]}"; do
+          if [[ -z "${seen[$pkg]:-}" ]]; then
+            seen[$pkg]=1
+            unique_pkgs+=("$pkg")
+          fi
+        done
+
+        sudo_cmd=()
+        if [[ "$(id -u)" -ne 0 ]]; then
+          sudo_cmd=(sudo)
+        fi
+
+        apt_flags=(-y -o Acquire::Retries=3)
+        if [[ "$INPUT_NO_RECOMMENDS" == "true" ]]; then
+          apt_flags+=(--no-install-recommends)
+        fi
+
+        "${sudo_cmd[@]}" env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update
+        "${sudo_cmd[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install "${apt_flags[@]}" "${unique_pkgs[@]}"

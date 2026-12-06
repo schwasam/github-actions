@@ -1,0 +1,131 @@
+name: "Build Linux AppImage"
+description: "Package a Linux executable, icon, and generated desktop metadata into a single-file AppImage."
+
+inputs:
+  binary:
+    description: "Path to the compiled Linux executable."
+    required: true
+  app-name:
+    description: "Application display name in the .desktop entry."
+    required: true
+  icon:
+    description: "Path to a .png or .svg icon file."
+    required: true
+  output:
+    description: "Output file path for the generated .AppImage."
+    required: true
+  comment:
+    description: "Optional application description in the .desktop entry."
+    required: false
+    default: ""
+  categories:
+    description: "Semicolon-terminated Freedesktop categories (for example, 'Development;Utility;')."
+    required: false
+    default: "Utility;"
+  terminal:
+    description: "Whether the application runs in a terminal ('true' or 'false')."
+    required: false
+    default: "false"
+
+outputs:
+  appimage-path:
+    description: "Path to the generated AppImage file."
+    value: ${{ inputs.output }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Package AppImage
+      shell: bash
+      env:
+        INPUT_BINARY: ${{ inputs.binary }}
+        INPUT_APP_NAME: ${{ inputs.app-name }}
+        INPUT_ICON: ${{ inputs.icon }}
+        INPUT_OUTPUT: ${{ inputs.output }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_CATEGORIES: ${{ inputs.categories }}
+        INPUT_TERMINAL: ${{ inputs.terminal }}
+      run: |
+        set -euo pipefail
+
+        if [[ ! -f "$INPUT_BINARY" ]]; then
+          echo "::error::Binary '$INPUT_BINARY' does not exist."
+          exit 1
+        fi
+        if [[ ! -f "$INPUT_ICON" ]]; then
+          echo "::error::Icon '$INPUT_ICON' does not exist."
+          exit 1
+        fi
+
+        missing=()
+        for cmd in curl file; do
+          command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
+        done
+        if (( ${#missing[@]} > 0 )); then
+          sudo_cmd=()
+          if [[ "$(id -u)" -ne 0 ]]; then
+            sudo_cmd=(sudo)
+          fi
+          "${sudo_cmd[@]}" env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update
+          "${sudo_cmd[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates "${missing[@]}"
+        fi
+
+        case "$(uname -m)" in
+          x86_64|amd64) appimage_arch="x86_64" ;;
+          aarch64|arm64) appimage_arch="aarch64" ;;
+          *)
+            echo "::error::Unsupported Linux architecture '$(uname -m)' for build-appimage."
+            exit 1
+            ;;
+        esac
+
+        exec_name="$(basename "$INPUT_BINARY")"
+        icon_base="$(basename "$INPUT_ICON")"
+        icon_ext="${icon_base##*.}"
+        if [[ "$icon_ext" == "$icon_base" ]]; then
+          echo "::error::Icon '$INPUT_ICON' must have a file extension (such as .png or .svg)."
+          exit 1
+        fi
+
+        categories="$INPUT_CATEGORIES"
+        if [[ "$categories" != *";" ]]; then
+          categories="${categories};"
+        fi
+
+        work_dir="$(mktemp -d /tmp/appimage-build-XXXXXX)"
+        trap 'rm -rf "$work_dir"' EXIT
+
+        app_dir="${work_dir}/AppDir"
+        mkdir -p "${app_dir}/usr/bin"
+        install -m755 "$INPUT_BINARY" "${app_dir}/usr/bin/${exec_name}"
+        cp "$INPUT_ICON" "${app_dir}/${exec_name}.${icon_ext}"
+        ln -sf "${exec_name}.${icon_ext}" "${app_dir}/.DirIcon"
+
+        {
+          printf '[Desktop Entry]\n'
+          printf 'Type=Application\n'
+          printf 'Name=%s\n' "$INPUT_APP_NAME"
+          if [[ -n "$INPUT_COMMENT" ]]; then
+            printf 'Comment=%s\n' "$INPUT_COMMENT"
+          fi
+          printf 'Exec=%s\n' "$exec_name"
+          printf 'Icon=%s\n' "$exec_name"
+          printf 'Categories=%s\n' "$categories"
+          printf 'Terminal=%s\n' "$INPUT_TERMINAL"
+        } > "${app_dir}/${exec_name}.desktop"
+
+        printf '#!/bin/sh\nexec "$(dirname "$(readlink -f "$0")")/usr/bin/%s" "$@"\n' "$exec_name" > "${app_dir}/AppRun"
+        chmod +x "${app_dir}/AppRun"
+
+        tool_bin="/tmp/appimagetool-${appimage_arch}"
+        if [[ ! -x "$tool_bin" ]]; then
+          curl -fsSL --retry 3 \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${appimage_arch}.AppImage" \
+            -o "$tool_bin"
+          chmod +x "$tool_bin"
+        fi
+
+        mkdir -p "$(dirname "$INPUT_OUTPUT")"
+        APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$appimage_arch" "$tool_bin" "$app_dir" "$INPUT_OUTPUT"
+        chmod +x "$INPUT_OUTPUT"
+        test -s "$INPUT_OUTPUT"
