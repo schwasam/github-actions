@@ -46,7 +46,7 @@ Downloads, caches (`~/odin`), and configures the Odin compiler toolchain on Linu
 | Input | Required | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `version` | Yes | — | Odin release tag (e.g. `dev-2026-09`). |
-| `cache` | No | `"true"` | Cache `~/odin` via `actions/cache@v4`. |
+| `cache` | No | `"true"` | Cache `~/odin` via `actions/cache@v6`. |
 
 **Outputs**: `odin-root`, `cache-hit`.
 

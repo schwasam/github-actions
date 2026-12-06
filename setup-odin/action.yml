@@ -24,7 +24,7 @@ runs:
     - name: Restore cached Odin toolchain
       if: inputs.cache == 'true'
       id: odin-cache
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ~/odin
         key: odin-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}
