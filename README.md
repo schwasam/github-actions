@@ -105,5 +105,9 @@ Packages a compiled Linux binary, icon (`.png` / `.svg`), and generated `.deskto
 | `comment` | No | `""` | Optional `Comment` in `.desktop`. |
 | `categories` | No | `"Utility;"` | Freedesktop `Categories` list. |
 | `terminal` | No | `"false"` | `Terminal` setting in `.desktop`. |
+| `appstream-id` | No | `""` | Reverse-DNS AppStream ID (e.g. `io.github.user.MyApp`). When set, generates `usr/share/metainfo/<id>.appdata.xml` (metadata license `CC0-1.0`) and names the `.desktop` file `<id>.desktop`. Without it, `appimagetool` warns that AppStream metadata is missing. |
+| `appstream-license` | No | `""` | SPDX license of the application. Required with `appstream-id`. |
+| `appstream-summary` | No | `comment` | One-line AppStream summary. `appstream-summary` or `comment` is required with `appstream-id`. |
+| `appstream-homepage` | No | repository URL | Homepage URL in the AppStream metadata. `appimagetool` validates metainfo with `appstreamcli` when it is installed, and that rejects metainfo without a homepage. |
 
 **Outputs**: `appimage-path`.
