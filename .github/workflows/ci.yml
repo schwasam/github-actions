@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  smoke-test:
+    name: Smoke-test composite actions
+    runs-on: sengi-basic-8-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Test apt-install (skip when command exists)
+        uses: ./apt-install
+        with:
+          packages: bash
+          skip-if-commands-exist: bash
+
+      - name: Test apt-install (install packages)
+        uses: ./apt-install
+        with:
+          packages: ca-certificates curl file clang python3
+
+      - name: Test setup-odin
+        uses: ./setup-odin
+        with:
+          version: dev-2026-09
+
+      - name: Compile Odin test binary and generate icon
+        run: |
+          mkdir -p /tmp/smoke/src /tmp/smoke/out
+          printf 'package main\nimport "core:fmt"\nmain :: proc() { fmt.println("appimage-smoke-ok") }\n' > /tmp/smoke/src/main.odin
+          odin build /tmp/smoke/src -out:/tmp/smoke/hello -o:minimal
+          python3 -c '
+          import pathlib, struct, zlib
+          w = h = 256
+          raw = b"".join(b"\x00" + b"\x20\x60\xc0\xff" * w for _ in range(h))
+          chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+          png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+          pathlib.Path("/tmp/smoke/icon.png").write_bytes(png)
+          '
+
+      - name: Package test binary with build-appimage
+        uses: ./build-appimage
+        with:
+          binary: /tmp/smoke/hello
+          app-name: SmokeTest
+          comment: Composite action smoke test
+          icon: /tmp/smoke/icon.png
+          categories: Development;Utility;
+          output: /tmp/smoke/out/SmokeTest-linux-amd64.AppImage
+
+      - name: Run generated AppImage
+        run: |
+          out="$(APPIMAGE_EXTRACT_AND_RUN=1 /tmp/smoke/out/SmokeTest-linux-amd64.AppImage)"
+          echo "AppImage output: $out"
+          [[ "$out" == "appimage-smoke-ok" ]]
